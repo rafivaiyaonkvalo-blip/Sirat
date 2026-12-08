@@ -37,9 +37,10 @@ async function ensureParticipantId(preferredId) {
 }
 
 async function fetchStats() {
-  const res = await fetch('https://sirat.markazuliman.com/api/durud/stats', {
+  const res = await fetch(`https://sirat.markazuliman.com/api/durud/stats?_=${Date.now()}`, {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      'Cache-Control': 'no-cache, no-store, max-age=0'
     },
     cache: 'no-store'
   });

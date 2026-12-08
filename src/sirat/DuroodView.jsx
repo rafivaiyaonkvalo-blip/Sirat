@@ -101,11 +101,29 @@ export default function DuroodPage() {
     if (flushing.current || !pendingRef.current) return;
     flushing.current = true;
     try {
-      const sent = await addToGlobal(pendingRef.current, { country, newParticipant: newPartRef.current });
-      pendingRef.current -= sent;
+      let syncedTotal = 0;
+      const sent = await addToGlobal(pendingRef.current, {
+        country,
+        newParticipant: newPartRef.current,
+        onTotal: (nextTotal) => {
+          syncedTotal = nextTotal;
+        },
+      });
+      pendingRef.current = Math.max(0, pendingRef.current - sent);
       sentSinceRef.current += sent;
       if (sent) creditReferrer(sent);
       if (newPartRef.current && sent) { newPartRef.current = false; try { localStorage.setItem(JOINED_KEY, '1'); } catch { /* ignore */ } }
+      if (sent > 0) {
+        // পেন্ডিং কমানোর সাথে সাথেই remote.count আপডেট করি, নাহলে মাঝের কয়েক সেকেন্ড সংখ্যা কমে যাবে
+        setRemote((prev) => (prev
+          ? {
+              ...prev,
+              count: syncedTotal > 0
+                ? Math.max(prev.count || 0, syncedTotal)
+                : (prev.count || 0) + sent,
+            }
+          : prev));
+      }
       setPending(pendingRef.current);
     } catch { /* অফলাইন: পরের ফ্লাশে আবার চেষ্টা */ }
     flushing.current = false;

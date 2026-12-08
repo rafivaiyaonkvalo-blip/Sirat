@@ -8,6 +8,19 @@ export const cloudEnabled = () => true;
 
 const ref = () => doc(db, 'campaigns', 'durood');
 
+// স্টেল পোল বা আউট-অব-অর্ডার রেসপন্সে যেন কাউন্ট কখনো কমে না যায় সেজন্য মনোটনিক ফ্লোর
+let highestKnownTotal = 0;
+
+function resolveMonotonicCount(rawTotal, fallback = 0) {
+  const parsed = Number(rawTotal);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    highestKnownTotal = Math.max(highestKnownTotal, fallback);
+    return highestKnownTotal;
+  }
+  highestKnownTotal = Math.max(highestKnownTotal, parsed, fallback);
+  return highestKnownTotal;
+}
+
 // লাইভ মোট কাউন্ট: sirat.markazuliman.com থেকে প্রতি ৪ সেকেন্ডে লাইভ রিফ্রেশ ও সিঙ্ক
 export function subscribeGlobal(cb) {
   let active = true;
@@ -21,13 +34,14 @@ export function subscribeGlobal(cb) {
 
   const fetchStats = async () => {
     if (!active) return;
+    const bust = Date.now();
     try {
       // ১. আমাদের নিজস্ব Vercel API ব্রিজ দিয়ে রিট্রিভ
       const baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
-      const res = await fetch(`${baseUrl}/sirat/api/durood`, { cache: 'no-store' });
+      const res = await fetch(`${baseUrl}/sirat/api/durood?_=${bust}`, { cache: 'no-store' });
       if (res.ok) {
         const d = await res.json();
-        const total = Number(d.total || d.count) || lastData.count;
+        const total = resolveMonotonicCount(d.total ?? d.count, lastData.count);
         lastData = {
           count: total,
           target: Math.max(Number(d.target) || 0, 1000000),
@@ -42,10 +56,10 @@ export function subscribeGlobal(cb) {
 
     // ২. ফলব্যাক হিসেবে সরাসরি sirat.markazuliman.com-এর পাবলিক স্ট্যাটাস থেকে ফেচ
     try {
-      const res2 = await fetch('https://sirat.markazuliman.com/api/durud/stats', { cache: 'no-store' });
+      const res2 = await fetch(`https://sirat.markazuliman.com/api/durud/stats?_=${bust}`, { cache: 'no-store' });
       if (res2.ok) {
         const d2 = await res2.json();
-        const total2 = Number(d2.total) || lastData.count;
+        const total2 = resolveMonotonicCount(d2.total, lastData.count);
         lastData = {
           count: total2,
           target: Math.max(Number(d2.target) || 0, 1000000),
@@ -116,7 +130,7 @@ function getLocalParticipantId() {
 
 // country: দুই অক্ষরের কোড (যেমন BD); newParticipant: এই ডিভাইসের প্রথমবার
 // উভয় ওয়েবসাইটে (Two-way sync) একসাথে কাউন্ট আপডেট পাঠানো হয়
-export async function addToGlobal(n, { country, newParticipant } = {}) {
+export async function addToGlobal(n, { country, newParticipant, onTotal } = {}) {
   const amount = Math.min(Math.max(Math.floor(n), 0), MAX_BATCH);
   if (!amount) return 0;
 
@@ -129,6 +143,12 @@ export async function addToGlobal(n, { country, newParticipant } = {}) {
       body: JSON.stringify({ amount, country, newParticipant, participantId: getLocalParticipantId() })
     });
     if (res.ok) {
+      const d = await res.json().catch(() => null);
+      const serverCount = Number(d?.total ?? d?.count ?? 0);
+      const nextTotal = serverCount > 0
+        ? resolveMonotonicCount(serverCount)
+        : resolveMonotonicCount(0, highestKnownTotal + amount);
+      if (typeof onTotal === 'function') onTotal(nextTotal);
       // ব্যাকগ্রাউন্ডে ফায়ারবেসেও রেকর্ড রাখা
       if (isFirebaseConfigured() && db) {
         try {
@@ -151,6 +171,8 @@ export async function addToGlobal(n, { country, newParticipant } = {}) {
       if (newParticipant) data.participants = increment(1);
       if (country) data.countries = { [country]: increment(amount) };
       await setDoc(ref(), data, { merge: true });
+      const fallbackTotal = resolveMonotonicCount(highestKnownTotal + amount);
+      if (typeof onTotal === 'function') onTotal(fallbackTotal);
       return amount;
     } catch (err) {
       console.warn('Firestore fallback failed:', err);
@@ -164,6 +186,7 @@ export async function addToGlobal(n, { country, newParticipant } = {}) {
 export async function resetGlobalDurood() {
   if (isFirebaseConfigured() && db) {
     try {
+      highestKnownTotal = 0;
       await setDoc(ref(), { count: 0, target: 1000000, participants: 0, countries: {} });
       return true;
     } catch (err) {
